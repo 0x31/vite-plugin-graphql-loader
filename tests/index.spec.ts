@@ -8,11 +8,12 @@ import { readFile, readdir, rm, writeFile } from "fs/promises";
 import { PluginOption } from "vite";
 import { basename, extname, join } from "path";
 import { existsSync } from "fs";
-import { buildSchema, parse as parseGraphql, validate } from "graphql";
+import { buildSchema, parse as parseGraphql, print, validate } from "graphql";
 import {
     graphqlLoaderExtractQuery,
     graphqlLoaderUniqueChecker,
 } from "../packages/core/src/snippets.js";
+import { transformGraphQL } from "../packages/core/src/index.js";
 import type { DefinitionNode, DocumentNode } from "graphql";
 
 const plugin = vitePluginGraphqlLoader();
@@ -882,3 +883,47 @@ const getExports = (ast: any): string[] => {
 
     return foundExports;
 };
+
+describe("noLocation option", () => {
+    type Doc = DocumentNode & { definitions: DefinitionNode[] };
+    const loadModule = async (source: string) => {
+        const { code } = transformGraphQL(source, "tests/x.graphql", { noLocation: true });
+        const mod = (await import(
+            `data:text/javascript;base64,${Buffer.from(code).toString("base64")}`
+        )) as Record<string, Doc>;
+        return { code, mod };
+    };
+
+    it("leaves the source text and every loc out of the module", async () => {
+        const source = `# A comment that only the source text holds\ntype Query { a: Int }\n`;
+        const { code, mod } = await loadModule(source);
+
+        expect(code).not.toContain("A comment that only the source text holds");
+        expect(code).not.toContain("_gql_source");
+        expect(mod.default!.loc).toBeUndefined();
+        expect(print(mod.default!)).toBe(print(parseGraphql(source)));
+    });
+
+    it("extracts each operation with the fragments it spreads", async () => {
+        const { mod } = await loadModule(`fragment F on T { a }\nquery Q { ...F }\nquery R { b }`);
+
+        expect(mod.Q!.definitions.map((d) => ("name" in d ? d.name?.value : null))).toEqual([
+            "Q",
+            "F",
+        ]);
+        expect(mod.Q!.loc).toBeUndefined();
+    });
+
+    it("doesn't rebuild loc for a document merged through #import", () => {
+        const { code } = transformGraphQL(
+            `#import "./frag.gql"\nquery Q { ...Frag }`,
+            "x.graphql",
+            {
+                noLocation: true,
+            },
+        );
+
+        expect(code).toContain(`from "./frag.gql"`);
+        expect(code).not.toContain("_gql_doc.loc =");
+    });
+});

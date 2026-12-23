@@ -102,6 +102,12 @@ export interface GraphqlLoaderOptions {
     noSourceMap?: boolean;
     /** Passed through to MagicString's `generateMap`. */
     sourceMapOptions?: SourceMapOptions;
+    /**
+     * Emit documents without `loc`, so the file's text is not embedded as
+     * `loc.source.body`. Clients that read that text, such as graphql-tag's
+     * `gql` when interpolating a document, can't use these documents.
+     */
+    noLocation?: boolean;
 }
 
 export interface TransformResult {
@@ -128,6 +134,7 @@ export const transformGraphQL = (
     // is parsed, scanned and emitted starts after it.
     const hasBom = source.charCodeAt(0) === 0xfeff;
     const text = hasBom ? source.slice(1) : source;
+    const noLocation = options?.noLocation === true;
 
     let documentNode: DocumentNode;
     try {
@@ -136,7 +143,7 @@ export const transformGraphQL = (
         // differing only in whitespace would share one DocumentNode and
         // inherit each other's `loc` offsets, which no longer match the
         // `loc.source.body` emitted alongside them.
-        documentNode = parse(text);
+        documentNode = parse(text, { noLocation });
     } catch (error) {
         throw new Error(
             `graphql-loader: failed to parse ${id}: ${error instanceof Error ? error.message : String(error)}`,
@@ -205,16 +212,22 @@ export const transformGraphQL = (
     // matched against the original string, so they can't interfere with each
     // other. `\r` is escaped because a template literal would otherwise
     // normalize CRLF to LF, leaving `loc` offsets pointing past the body.
-    const outputCode = new MagicString(source)
-        .replaceAll("\\", "\\\\")
-        .replaceAll("`", "\\`")
-        .replaceAll("${", "\\${")
-        .replaceAll("\r", "\\r");
-    if (hasBom) outputCode.remove(0, 1);
+    const outputCode = new MagicString(source);
+    if (noLocation) {
+        // Without `loc`, nothing refers to the source text.
+        outputCode.remove(0, source.length);
+    } else {
+        outputCode
+            .replaceAll("\\", "\\\\")
+            .replaceAll("`", "\\`")
+            .replaceAll("${", "\\${")
+            .replaceAll("\r", "\\r");
+        if (hasBom) outputCode.remove(0, 1);
 
-    outputCode.prepend(`const _gql_source = \``);
-    // ORIGINAL SOURCE CODE ENDS UP BETWEEN THESE TWO LINES, AS A JS STRING.
-    outputCode.append(`\`;\n`);
+        outputCode.prepend(`const _gql_source = \``);
+        // ORIGINAL SOURCE CODE ENDS UP BETWEEN THESE TWO LINES, AS A JS STRING.
+        outputCode.append(`\`;\n`);
+    }
 
     // Convert the document to a plain object. graphql's `Location.toJSON`
     // leaves `source` out, so it is re-attached in emitted code with `body`
@@ -263,7 +276,7 @@ export const transformGraphQL = (
     // duplicates, the file's text no longer describes the document. Rebuild
     // `loc.source.body` from the definitions for clients that send it rather
     // than printing (urql's `stringifyDocument`, graphql-tag's `gql`).
-    const rebuildLoc = imports.length > 0 || deduplicated;
+    const rebuildLoc = !noLocation && (imports.length > 0 || deduplicated);
     if (extractQueries || rebuildLoc) {
         outputCode.append(
             `const ${graphqlLoaderSourceLoc.name} = ${graphqlLoaderSourceLoc.toString()};\n`,
