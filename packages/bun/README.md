@@ -96,8 +96,16 @@ bunGraphqlLoader({
     noSourceMap: false,
     // Passed through to MagicString's `generateMap`.
     sourceMapOptions: { hires: true },
+    // Emit documents without `loc` or the file's text.
+    noLocation: false,
 });
 ```
+
+### Leaving out source locations
+
+By default, every document has a `loc` whose `source.body` holds the text it was parsed from, so each module embeds its file's text alongside the parsed document. With `noLocation: true`, documents have no `loc` and modules leave the text out. For GitHub's public schema, this shrinks the emitted module from 486 kB to 271 kB gzipped.
+
+Use it when nothing reads `loc`, for example when a schema file is passed to `buildASTSchema`, or when a client prints documents before sending them. urql prints a document that has no `loc`. Don't use it if you embed imported documents in graphql-tag's `gql` template literals. `gql` reads the `loc.source.body` of each embedded document and throws without it.
 
 ### Source map limitation
 
